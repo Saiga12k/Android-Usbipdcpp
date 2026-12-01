@@ -31,6 +31,7 @@ android {
                 arguments += listOf(
                     "-DANDROID_STL=c++_shared",
                     "-DCMAKE_BUILD_PARALLEL_LEVEL=$cores",
+                    "-DUSBIPDCPP_ANDROID_KM6_VIDEO_QUEUE=${if (km6Compat) "ON" else "OFF"}",
                 )
                 abiFilters += if (km6Compat) listOf("armeabi-v7a") else listOf("arm64-v8a", "x86_64")
             }

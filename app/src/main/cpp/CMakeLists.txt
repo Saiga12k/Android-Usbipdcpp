@@ -55,6 +55,11 @@ if (USBIPDCPP_ANDROID_ISO_DIAGNOSTICS)
     target_compile_definitions(usbipdcpp_native PRIVATE USBIPDCPP_ANDROID_ISO_DIAGNOSTICS=1)
 endif ()
 
+option(USBIPDCPP_ANDROID_KM6_VIDEO_QUEUE "Enable the fixed C920 video FIFO in KM6 builds" OFF)
+if (USBIPDCPP_ANDROID_KM6_VIDEO_QUEUE)
+    target_compile_definitions(usbipdcpp_native PRIVATE USBIPDCPP_ANDROID_KM6_VIDEO_QUEUE=1)
+endif ()
+
 target_link_libraries(usbipdcpp_native
     usbipdcpp
     usbipdcpp_libusb

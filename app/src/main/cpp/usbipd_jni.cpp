@@ -2,7 +2,7 @@
 #include <android/log.h>
 #include <memory>
 #include <mutex>
-#ifdef USBIPDCPP_ANDROID_ISO_DIAGNOSTICS
+#if defined(USBIPDCPP_ANDROID_ISO_DIAGNOSTICS) || defined(USBIPDCPP_ANDROID_KM6_VIDEO_QUEUE)
 #include <cerrno>
 #include <charconv>
 #include <cstdio>
@@ -43,9 +43,7 @@ namespace ErrorCode {
 }
 
 namespace {
-#ifdef USBIPDCPP_ANDROID_ISO_DIAGNOSTICS
-    std::mutex iso_journal_mutex;
-    char iso_journal_path[512]{};
+#if defined(USBIPDCPP_ANDROID_ISO_DIAGNOSTICS) || defined(USBIPDCPP_ANDROID_KM6_VIDEO_QUEUE)
     thread_local int iso_submit_errno = 0;
 
     int take_iso_submit_errno() noexcept {
@@ -63,6 +61,12 @@ namespace {
             errno = saved_errno;
         }
     }
+
+#endif
+
+#ifdef USBIPDCPP_ANDROID_ISO_DIAGNOSTICS
+    std::mutex iso_journal_mutex;
+    char iso_journal_path[512]{};
 
     void append_iso_diagnostic(std::string_view line) noexcept {
         try {
@@ -113,7 +117,7 @@ namespace {
         if (g_initialized) {
             return true;
         }
-#ifdef USBIPDCPP_ANDROID_ISO_DIAGNOSTICS
+#if defined(USBIPDCPP_ANDROID_ISO_DIAGNOSTICS) || defined(USBIPDCPP_ANDROID_KM6_VIDEO_QUEUE)
         libusb_set_log_cb(nullptr, capture_iso_submit_errno, LIBUSB_LOG_CB_GLOBAL);
         const int log_error = libusb_set_option(nullptr, LIBUSB_OPTION_LOG_LEVEL, LIBUSB_LOG_LEVEL_WARNING);
         if (log_error < 0) {
@@ -498,6 +502,11 @@ Java_com_yunsmall_usbipdcpp_UsbIpNative_startServerImpl(JNIEnv* env, jobject thi
                 usbipdcpp::LibusbSubmitErrorPolicy::DisconnectOnDeviceGone;
 #ifdef USBIPDCPP_ANDROID_ISO_DIAGNOSTICS
         config.device_handler_config.report_iso_diagnostic = append_iso_diagnostic;
+#endif
+#ifdef USBIPDCPP_ANDROID_KM6_VIDEO_QUEUE
+        config.device_handler_config.enable_km6_c920_video_queue = true;
+#endif
+#if defined(USBIPDCPP_ANDROID_ISO_DIAGNOSTICS) || defined(USBIPDCPP_ANDROID_KM6_VIDEO_QUEUE)
         config.device_handler_config.take_iso_submit_errno = take_iso_submit_errno;
 #endif
         g_server = std::make_unique<usbipdcpp::LibusbServer>(config);
