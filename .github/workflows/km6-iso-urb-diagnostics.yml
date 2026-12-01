@@ -15,11 +15,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
       - uses: gradle/actions/setup-gradle@v4
       - name: Build KM6 debug APK
         run: |
-          sdkmanager "platforms;android-36.1" "ndk;29.0.14033849" "cmake;3.22.1"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$sdkmanager" --install "platforms;android-36.1" "ndk;29.0.14033849" "cmake;3.22.1"
           git init "$RUNNER_TEMP/vcpkg"
           git -C "$RUNNER_TEMP/vcpkg" fetch --depth 1 https://github.com/microsoft/vcpkg.git 5c8b3700af43c3ea5f3f8ddc864ad5dd5b9f372e
           git -C "$RUNNER_TEMP/vcpkg" checkout FETCH_HEAD
