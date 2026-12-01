@@ -61,7 +61,7 @@ if (USBIPDCPP_ANDROID_ISO_DIAGNOSTICS)
 endif ()
 
 if (USBIPDCPP_KM6_ISO_URB_DIAGNOSTICS)
-    target_compile_definitions(usbipdcpp_native PRIVATE USBIPDCPP_KM6_ISO_URB_DIAGNOSTICS=1)
+    target_compile_definitions(usbipdcpp_libusb PUBLIC USBIPDCPP_KM6_ISO_URB_DIAGNOSTICS=1)
 endif ()
 
 target_link_libraries(usbipdcpp_native

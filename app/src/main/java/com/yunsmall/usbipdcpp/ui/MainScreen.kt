@@ -647,31 +647,21 @@ private fun MainTopBar(
         ),
         actions = {
             if (BuildConfig.KM6_ISO_URB_DIAGNOSTICS) {
-                var limit by remember { mutableIntStateOf(0) }
-                var flight by remember { mutableIntStateOf(-1) }
+                var queue by remember { mutableIntStateOf(-1) }
                 val scope = rememberCoroutineScope()
-                LaunchedEffect(Unit) {
-                    limit = UsbIpNative.isoUrbLimit()
-                    flight = UsbIpNative.isoUrbFlight()
-                }
+                LaunchedEffect(Unit) { queue = UsbIpNative.isoUrbFlight() }
                 TextButton(
-                    enabled = flight >= 0,
+                    enabled = queue >= 0,
                     onClick = {
-                        val requested = when (flight) {
-                            0 -> 1
-                            8 -> 0
-                            else -> flight * 2
+                        val requested = when (queue) {
+                            0 -> 2
+                            2 -> 1
+                            1 -> 4
+                            else -> 0
                         }
-                        scope.launch { flight = UsbIpNative.isoUrbFlight(requested) }
+                        scope.launch { queue = UsbIpNative.isoUrbFlight(requested) }
                     }
-                ) { Text("In flight: " + if (flight == 0) "Off" else "$flight") }
-                TextButton(
-                    enabled = limit != 0,
-                    onClick = {
-                        val requested = if (limit == 16) 128 else limit / 2
-                        scope.launch { limit = UsbIpNative.isoUrbLimit(requested) }
-                    }
-                ) { Text("ISO URB: $limit") }
+                ) { Text("Queue: " + if (queue == 0) "Off" else "$queue") }
             }
             IconButton(onClick = onSettingsClick) {
                 Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.settings))
