@@ -28,6 +28,11 @@ elseif (ANDROID_ABI STREQUAL "arm64-v8a")
     set(VCPKG_TARGET_TRIPLET "arm64-android")
 endif ()
 
+option(USBIPDCPP_KM6_ISO_URB_DIAGNOSTICS "Use the KM6 diagnostic libusb overlay" OFF)
+if (USBIPDCPP_KM6_ISO_URB_DIAGNOSTICS)
+    list(PREPEND VCPKG_OVERLAY_PORTS "${CMAKE_CURRENT_SOURCE_DIR}/diagnostic-ports")
+endif ()
+
 set(CMAKE_BUILD_TYPE RelWithDebInfo)
 
 project("usbipdcpp_native")
@@ -53,6 +58,10 @@ add_library(usbipdcpp_native SHARED
 option(USBIPDCPP_ANDROID_ISO_DIAGNOSTICS "Persist debug ISO telemetry on Android" OFF)
 if (USBIPDCPP_ANDROID_ISO_DIAGNOSTICS)
     target_compile_definitions(usbipdcpp_native PRIVATE USBIPDCPP_ANDROID_ISO_DIAGNOSTICS=1)
+endif ()
+
+if (USBIPDCPP_KM6_ISO_URB_DIAGNOSTICS)
+    target_compile_definitions(usbipdcpp_native PRIVATE USBIPDCPP_KM6_ISO_URB_DIAGNOSTICS=1)
 endif ()
 
 target_link_libraries(usbipdcpp_native

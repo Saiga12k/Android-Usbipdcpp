@@ -27,6 +27,15 @@
 
 #define LOG_TAG "UsbIpNative"
 
+#ifdef USBIPDCPP_KM6_ISO_URB_DIAGNOSTICS
+extern "C" int km6_iso_urb_limit(int requested);
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yunsmall_usbipdcpp_UsbIpNative_isoUrbLimitImpl(JNIEnv*, jobject, jint requested) {
+    return km6_iso_urb_limit(requested);
+}
+#endif
+
 // 错误码定义 - 必须与 Kotlin 层 UsbIpNative.kt 中的常量保持一致
 namespace ErrorCode {
     constexpr int SUCCESS = 0;

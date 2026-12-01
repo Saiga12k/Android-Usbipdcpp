@@ -1,0 +1,264 @@
+--- a/libusb/os/linux_usbfs.c
++++ b/libusb/os/linux_usbfs.c
+@@ -33,6 +33,14 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <sys/ioctl.h>
++#include <pthread.h>
++#ifdef __ANDROID__
++#include <android/log.h>
++#define KM6_ISO_LOG(...) __android_log_print(ANDROID_LOG_INFO, "Km6IsoUrb", __VA_ARGS__)
++#else
++#include <stdio.h>
++#define KM6_ISO_LOG(...) fprintf(stderr, __VA_ARGS__), fputc('\n', stderr)
++#endif
+ #include <sys/mman.h>
+ #include <sys/utsname.h>
+ #include <sys/vfs.h>
+@@ -167,6 +175,7 @@
+ 
+ 	/* next iso packet in user-supplied transfer to be populated */
+ 	int iso_packet_offset;
++	int km6_packet_limit;
+ };
+ 
+ static int dev_has_config0(struct libusb_device *dev)
+@@ -2138,6 +2147,86 @@
+ 	return 0;
+ }
+ 
++/* This code is linked only into the opt-in Android diagnostic APK. */
++static pthread_mutex_t km6_lock = PTHREAD_MUTEX_INITIALIZER;
++static int km6_limit = MAX_ISO_PACKETS_PER_URB;
++static struct {
++	unsigned int active, api_ok, api_error, urb_ok, urb_error, enomem, partial;
++	unsigned int completed, completion_error, cancelled, disconnected;
++	unsigned int max_bytes, max_packets;
++} km6_stats;
++
++static void km6_report(void)
++{
++	KM6_ISO_LOG("cap=%d active=%u api_ok=%u api_error=%u urb_ok=%u urb_error=%u enomem=%u partial=%u "
++		"completed=%u completion_error=%u cancelled=%u disconnected=%u max_bytes=%u max_packets=%u",
++		km6_limit, km6_stats.active, km6_stats.api_ok, km6_stats.api_error,
++		km6_stats.urb_ok, km6_stats.urb_error, km6_stats.enomem, km6_stats.partial,
++		km6_stats.completed, km6_stats.completion_error, km6_stats.cancelled,
++		km6_stats.disconnected, km6_stats.max_bytes, km6_stats.max_packets);
++}
++
++int km6_iso_urb_limit(int requested);
++int km6_iso_urb_limit(int requested)
++{
++	int limit;
++	pthread_mutex_lock(&km6_lock);
++	if (requested == 128 || requested == 64 || requested == 32 || requested == 16) {
++		km6_report();
++		/* Leave the selection unchanged while a target transfer is outstanding. */
++		if (!km6_stats.active && requested != km6_limit) {
++			km6_limit = requested;
++			memset(&km6_stats, 0, sizeof(km6_stats));
++			km6_report();
++		}
++	}
++	limit = km6_limit;
++	pthread_mutex_unlock(&km6_lock);
++	return limit;
++}
++
++static void km6_note_urb(const struct usbfs_urb *urb, int index, int error)
++{
++	const unsigned int bytes = (unsigned int)urb->buffer_length;
++	const unsigned int packets = (unsigned int)urb->number_of_packets;
++	pthread_mutex_lock(&km6_lock);
++	if (km6_stats.urb_ok + km6_stats.urb_error < 8 ||
++	    (error && !km6_stats.urb_error) || (error == ENOMEM && !km6_stats.enomem))
++		KM6_ISO_LOG("cap=%d urb_index=%d bytes=%u packets=%u errno=%d",
++			km6_limit, index, bytes, packets, error);
++	km6_stats.max_bytes = MAX(km6_stats.max_bytes, bytes);
++	km6_stats.max_packets = MAX(km6_stats.max_packets, packets);
++	if (error) {
++		km6_stats.urb_error++;
++		if (error == ENOMEM)
++			km6_stats.enomem++;
++		if (index > 0)
++			km6_stats.partial++;
++	} else {
++		km6_stats.urb_ok++;
++	}
++	pthread_mutex_unlock(&km6_lock);
++}
++
++static void km6_finish(struct linux_transfer_priv *tpriv, enum libusb_transfer_status status)
++{
++	if (!tpriv->km6_packet_limit)
++		return;
++
++	pthread_mutex_lock(&km6_lock);
++	if (status == LIBUSB_TRANSFER_COMPLETED)
++		km6_stats.completed++;
++	else if (status == LIBUSB_TRANSFER_CANCELLED)
++		km6_stats.cancelled++;
++	else if (status == LIBUSB_TRANSFER_NO_DEVICE)
++		km6_stats.disconnected++;
++	else
++		km6_stats.completion_error++;
++	km6_stats.active--;
++	tpriv->km6_packet_limit = 0;
++	pthread_mutex_unlock(&km6_lock);
++}
++
+ static int submit_iso_transfer(struct usbi_transfer *itransfer)
+ {
+ 	struct libusb_transfer *transfer =
+@@ -2147,6 +2236,8 @@
+ 		usbi_get_device_handle_priv(transfer->dev_handle);
+ 	struct usbfs_urb **urbs;
+ 	int num_packets = transfer->num_iso_packets;
++	const int packet_limit = tpriv->km6_packet_limit ?
++		tpriv->km6_packet_limit : MAX_ISO_PACKETS_PER_URB;
+ 	int num_packets_remaining;
+ 	int i, j;
+ 	int num_urbs;
+@@ -2179,7 +2270,7 @@
+ 		return LIBUSB_ERROR_INVALID_PARAM;
+ 
+ 	/* usbfs limits the number of iso packets per URB */
+-	num_urbs = (num_packets + (MAX_ISO_PACKETS_PER_URB - 1)) / MAX_ISO_PACKETS_PER_URB;
++	num_urbs = 1 + (num_packets - 1) / packet_limit;
+ 
+ 	usbi_dbg(TRANSFER_CTX(transfer), "need %d urbs for new transfer with length %d", num_urbs, transfer->length);
+ 
+@@ -2192,11 +2283,13 @@
+ 	tpriv->num_retired = 0;
+ 	tpriv->reap_action = NORMAL;
+ 	tpriv->iso_packet_offset = 0;
++	if (tpriv->km6_packet_limit)
++		tpriv->reap_status = LIBUSB_TRANSFER_COMPLETED;
+ 
+ 	/* allocate + initialize each URB with the correct number of packets */
+ 	num_packets_remaining = num_packets;
+ 	for (i = 0, j = 0; i < num_urbs; i++) {
+-		int num_packets_in_urb = MIN(num_packets_remaining, MAX_ISO_PACKETS_PER_URB);
++		int num_packets_in_urb = MIN(num_packets_remaining, packet_limit);
+ 		struct usbfs_urb *urb;
+ 		size_t alloc_size;
+ 		int k;
+@@ -2232,6 +2325,11 @@
+ 	/* submit URBs */
+ 	for (i = 0; i < num_urbs; i++) {
+ 		int r = ioctl(hpriv->fd, IOCTL_USBFS_SUBMITURB, urbs[i]);
++		if (tpriv->km6_packet_limit) {
++			const int submit_errno = errno;
++			km6_note_urb(urbs[i], i, r == 0 ? 0 : submit_errno);
++			errno = submit_errno;
++		}
+ 
+ 		if (r == 0)
+ 			continue;
+@@ -2275,6 +2373,12 @@
+ 		/* The URBs we haven't submitted yet we count as already
+ 		 * retired. */
+ 		tpriv->num_retired = num_urbs - i;
++		if (tpriv->km6_packet_limit) {
++			for (j = i * packet_limit; j < num_packets; j++) {
++				transfer->iso_packet_desc[j].actual_length = 0;
++				transfer->iso_packet_desc[j].status = LIBUSB_TRANSFER_ERROR;
++			}
++		}
+ 		discard_urbs(itransfer, 0, i);
+ 
+ 		usbi_dbg(TRANSFER_CTX(transfer), "reporting successful submission but waiting for %d "
+@@ -2283,6 +2387,38 @@
+ 	}
+ 
+ 	return 0;
++}
++
++static int submit_iso_transfer_km6(struct usbi_transfer *itransfer)
++{
++	struct libusb_transfer *transfer = USBI_TRANSFER_TO_LIBUSB_TRANSFER(itransfer);
++	const struct libusb_device_descriptor *desc = &transfer->dev_handle->dev->device_descriptor;
++	struct linux_transfer_priv *tpriv;
++	int result;
++
++	if (desc->idVendor != 0x046d || desc->idProduct != 0x08e5 || transfer->endpoint != 0x81)
++		return submit_iso_transfer(itransfer);
++
++	tpriv = usbi_get_transfer_priv(itransfer);
++	pthread_mutex_lock(&km6_lock);
++	tpriv->km6_packet_limit = km6_limit;
++	km6_stats.active++;
++	pthread_mutex_unlock(&km6_lock);
++
++	result = submit_iso_transfer(itransfer);
++	pthread_mutex_lock(&km6_lock);
++	if (result == LIBUSB_SUCCESS) {
++		km6_stats.api_ok++;
++	} else {
++		km6_stats.api_error++;
++		km6_stats.active--;
++		tpriv->km6_packet_limit = 0;
++	}
++	if (km6_stats.api_ok + km6_stats.api_error == 1 ||
++	    ((km6_stats.api_ok + km6_stats.api_error) % 1024) == 0)
++		km6_report();
++	pthread_mutex_unlock(&km6_lock);
++	return result;
+ }
+ 
+ static int submit_control_transfer(struct usbi_transfer *itransfer)
+@@ -2338,7 +2474,7 @@
+ 	case LIBUSB_TRANSFER_TYPE_INTERRUPT:
+ 		return submit_bulk_transfer(itransfer);
+ 	case LIBUSB_TRANSFER_TYPE_ISOCHRONOUS:
+-		return submit_iso_transfer(itransfer);
++		return submit_iso_transfer_km6(itransfer);
+ 	default:
+ 		usbi_err(TRANSFER_CTX(transfer), "unknown transfer type %u", transfer->type);
+ 		return LIBUSB_ERROR_INVALID_PARAM;
+@@ -2393,6 +2529,7 @@
+ 			free_iso_urbs(tpriv);
+ 			tpriv->iso_urbs = NULL;
+ 		}
++		km6_finish(tpriv, LIBUSB_TRANSFER_NO_DEVICE);
+ 		break;
+ 	default:
+ 		usbi_err(TRANSFER_CTX(transfer), "unknown transfer type %u", transfer->type);
+@@ -2567,8 +2704,9 @@
+ 
+ 	for (i = 0; i < urb->number_of_packets; i++) {
+ 		struct usbfs_iso_packet_desc *urb_desc = &urb->iso_frame_desc[i];
+-		struct libusb_iso_packet_descriptor *lib_desc =
+-			&transfer->iso_packet_desc[tpriv->iso_packet_offset++];
++		const int packet_index = tpriv->km6_packet_limit ?
++			(urb_idx - 1) * tpriv->km6_packet_limit + i : tpriv->iso_packet_offset++;
++		struct libusb_iso_packet_descriptor *lib_desc = &transfer->iso_packet_desc[packet_index];
+ 
+ 		lib_desc->status = LIBUSB_TRANSFER_COMPLETED;
+ 		switch (urb_desc->status) {
+@@ -2615,6 +2753,8 @@
+ 
+ 		if (tpriv->num_retired == num_urbs) {
+ 			usbi_dbg(TRANSFER_CTX(transfer), "CANCEL: last URB handled, reporting");
++			km6_finish(tpriv, tpriv->reap_action == CANCELLED ?
++				LIBUSB_TRANSFER_CANCELLED : LIBUSB_TRANSFER_ERROR);
+ 			free_iso_urbs(tpriv);
+ 			if (tpriv->reap_action == CANCELLED) {
+ 				usbi_mutex_unlock(&itransfer->lock);
+@@ -2643,9 +2783,16 @@
+ 		break;
+ 	}
+ 
++	if (tpriv->km6_packet_limit) {
++		if (status != LIBUSB_TRANSFER_COMPLETED)
++			tpriv->reap_status = status;
++		status = tpriv->reap_status;
++	}
++
+ 	/* if we've reaped all urbs then we're done */
+ 	if (tpriv->num_retired == num_urbs) {
+ 		usbi_dbg(TRANSFER_CTX(transfer), "all URBs in transfer reaped --> complete!");
++		km6_finish(tpriv, status);
+ 		free_iso_urbs(tpriv);
+ 		usbi_mutex_unlock(&itransfer->lock);
+ 		return usbi_handle_transfer_completion(itransfer, status);

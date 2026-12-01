@@ -98,6 +98,11 @@ object UsbIpNative {
     private external fun startServerImpl(port: Int): Int
     private external fun stopServerImpl()
     private external fun releaseImpl()
+    private external fun isoUrbLimitImpl(requested: Int): Int
+
+    suspend fun isoUrbLimit(requested: Int = 0): Int = withContext(jniContext) {
+        if (BuildConfig.KM6_ISO_URB_DIAGNOSTICS && libraryLoaded) isoUrbLimitImpl(requested) else 0
+    }
 
     // 错误码 - 必须与 JNI 层 usbipd_jni.cpp 中的 ErrorCode 命名空间保持一致
     private object ErrorCode {

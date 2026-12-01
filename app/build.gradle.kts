@@ -4,6 +4,8 @@ plugins {
 }
 
 val km6Compat = providers.gradleProperty("km6Compat").orNull == "true"
+val km6IsoUrbDiagnostics = providers.gradleProperty("km6IsoUrbDiagnostics").orNull == "true"
+require(!km6IsoUrbDiagnostics || km6Compat) { "ISO URB diagnostics require km6Compat" }
 
 android {
     namespace = "com.yunsmall.usbipdcpp"
@@ -51,13 +53,17 @@ android {
 
     buildTypes {
         debug {
+            buildConfigField("boolean", "KM6_ISO_URB_DIAGNOSTICS", km6IsoUrbDiagnostics.toString())
+            if (km6IsoUrbDiagnostics) applicationIdSuffix = ".isourbdiag"
             externalNativeBuild {
                 cmake {
                     arguments += "-DUSBIPDCPP_ANDROID_ISO_DIAGNOSTICS=ON"
+                    if (km6IsoUrbDiagnostics) arguments += "-DUSBIPDCPP_KM6_ISO_URB_DIAGNOSTICS=ON"
                 }
             }
         }
         release {
+            buildConfigField("boolean", "KM6_ISO_URB_DIAGNOSTICS", "false")
             if (keystorePath != null) {
                 signingConfig = signingConfigs.getByName("ci")
             }

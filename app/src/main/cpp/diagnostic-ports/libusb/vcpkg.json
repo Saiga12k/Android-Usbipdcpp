@@ -1,0 +1,8 @@
+{
+  "name": "libusb",
+  "version": "1.0.30",
+  "description": "libusb with KM6 diagnostic ISO URB controls",
+  "license": "LGPL-2.1-or-later",
+  "supports": "android",
+  "dependencies": [{ "name": "vcpkg-make", "host": true }]
+}

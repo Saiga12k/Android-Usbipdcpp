@@ -1,0 +1,34 @@
+name: KM6 ISO URB Diagnostics
+
+on:
+  push:
+    branches: [codex/km6-iso-urb-diagnostics]
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build KM6 debug APK
+        run: |
+          sdkmanager "platforms;android-36.1" "ndk;29.0.14033849" "cmake;3.22.1"
+          git init "$RUNNER_TEMP/vcpkg"
+          git -C "$RUNNER_TEMP/vcpkg" fetch --depth 1 https://github.com/microsoft/vcpkg.git 5c8b3700af43c3ea5f3f8ddc864ad5dd5b9f372e
+          git -C "$RUNNER_TEMP/vcpkg" checkout FETCH_HEAD
+          sudo apt-get install -y autoconf autoconf-archive automake libtool
+          export VCPKG_ROOT="$RUNNER_TEMP/vcpkg"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14033849"
+          chmod +x gradlew
+          ./gradlew assembleDebug -Pkm6Compat=true -Pkm6IsoUrbDiagnostics=true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: km6-iso-urb-diagnostics
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.os.LocaleListCompat
 import com.yunsmall.usbipdcpp.AppSettings
+import com.yunsmall.usbipdcpp.BuildConfig
 import com.yunsmall.usbipdcpp.DeviceBindResult
 import com.yunsmall.usbipdcpp.DeviceUnbindResult
 import com.yunsmall.usbipdcpp.LogCallback
@@ -645,6 +646,18 @@ private fun MainTopBar(
             containerColor = MaterialTheme.colorScheme.primaryContainer
         ),
         actions = {
+            if (BuildConfig.KM6_ISO_URB_DIAGNOSTICS) {
+                var limit by remember { mutableIntStateOf(0) }
+                val scope = rememberCoroutineScope()
+                LaunchedEffect(Unit) { limit = UsbIpNative.isoUrbLimit() }
+                TextButton(
+                    enabled = limit != 0,
+                    onClick = {
+                        val requested = if (limit == 16) 128 else limit / 2
+                        scope.launch { limit = UsbIpNative.isoUrbLimit(requested) }
+                    }
+                ) { Text("ISO URB: $limit") }
+            }
             IconButton(onClick = onSettingsClick) {
                 Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.settings))
             }
