@@ -34,6 +34,13 @@ extern "C" JNIEXPORT jint JNICALL
 Java_com_yunsmall_usbipdcpp_UsbIpNative_isoUrbLimitImpl(JNIEnv*, jobject, jint requested) {
     return km6_iso_urb_limit(requested);
 }
+
+extern "C" int km6_iso_urb_flight(int requested);
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yunsmall_usbipdcpp_UsbIpNative_isoUrbFlightImpl(JNIEnv*, jobject, jint requested) {
+    return km6_iso_urb_flight(requested);
+}
 #endif
 
 // 错误码定义 - 必须与 Kotlin 层 UsbIpNative.kt 中的常量保持一致

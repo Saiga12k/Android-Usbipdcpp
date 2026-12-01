@@ -54,7 +54,7 @@ android {
     buildTypes {
         debug {
             buildConfigField("boolean", "KM6_ISO_URB_DIAGNOSTICS", km6IsoUrbDiagnostics.toString())
-            if (km6IsoUrbDiagnostics) applicationIdSuffix = ".isourbdiag"
+            if (km6IsoUrbDiagnostics) applicationIdSuffix = ".isoflightdiag"
             externalNativeBuild {
                 cmake {
                     arguments += "-DUSBIPDCPP_ANDROID_ISO_DIAGNOSTICS=ON"

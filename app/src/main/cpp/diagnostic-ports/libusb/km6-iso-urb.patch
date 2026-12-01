@@ -15,21 +15,34 @@
  #include <sys/mman.h>
  #include <sys/utsname.h>
  #include <sys/vfs.h>
-@@ -167,6 +175,7 @@
+@@ -167,6 +175,8 @@
  
  	/* next iso packet in user-supplied transfer to be populated */
  	int iso_packet_offset;
 +	int km6_packet_limit;
++	unsigned int km6_unreaped;
  };
  
  static int dev_has_config0(struct libusb_device *dev)
-@@ -2138,6 +2147,86 @@
+@@ -2138,6 +2148,233 @@
  	return 0;
  }
  
 +/* This code is linked only into the opt-in Android diagnostic APK. */
 +static pthread_mutex_t km6_lock = PTHREAD_MUTEX_INITIALIZER;
 +static int km6_limit = MAX_ISO_PACKETS_PER_URB;
++static unsigned int km6_flight_limit;
++
++#define KM6_DEPTH_BUCKETS 17
++static struct {
++	unsigned int active, high, blocks, abandoned, quota_partial;
++	unsigned int zero_run, zero_run_max, drained_try, drained_ok, drained_enomem;
++	int recovering;
++	unsigned int reaped, urb_full, urb_ok_status, urb_cancel, urb_other, payload_urbs;
++	unsigned int packets, packets_ok, packets_payload;
++	uint64_t urb_actual, packet_actual;
++	struct { unsigned int ok, enomem, other; } depth[KM6_DEPTH_BUCKETS];
++} km6_flight;
 +static struct {
 +	unsigned int active, api_ok, api_error, urb_ok, urb_error, enomem, partial;
 +	unsigned int completed, completion_error, cancelled, disconnected;
@@ -46,6 +59,48 @@
 +		km6_stats.disconnected, km6_stats.max_bytes, km6_stats.max_packets);
 +}
 +
++static void km6_report_flight(void)
++{
++	unsigned int i;
++	KM6_ISO_LOG("flight=%u cap=%d kernel_active=%u peak=%u blocks=%u abandoned=%u quota_partial=%u zero_run_max=%u "
++		"drained_try=%u drained_ok=%u drained_enomem=%u",
++		km6_flight_limit, km6_limit, km6_flight.active, km6_flight.high, km6_flight.blocks,
++		km6_flight.abandoned, km6_flight.quota_partial, km6_flight.zero_run_max,
++		km6_flight.drained_try, km6_flight.drained_ok, km6_flight.drained_enomem);
++	for (i = 0; i < KM6_DEPTH_BUCKETS; i++) {
++		if (km6_flight.depth[i].ok || km6_flight.depth[i].enomem || km6_flight.depth[i].other)
++			KM6_ISO_LOG("flight=%u depth=%u ok=%u enomem=%u other=%u",
++				km6_flight_limit, i, km6_flight.depth[i].ok, km6_flight.depth[i].enomem,
++				km6_flight.depth[i].other);
++	}
++	KM6_ISO_LOG("flight=%u reap=%u status0=%u full=%u cancelled_urbs=%u other_status=%u payload_urbs=%u "
++		"packets=%u packets_ok=%u packets_payload=%u urb_actual=%llu packet_actual=%llu",
++		km6_flight_limit, km6_flight.reaped, km6_flight.urb_ok_status, km6_flight.urb_full,
++		km6_flight.urb_cancel, km6_flight.urb_other, km6_flight.payload_urbs, km6_flight.packets,
++		km6_flight.packets_ok, km6_flight.packets_payload,
++		(unsigned long long)km6_flight.urb_actual, (unsigned long long)km6_flight.packet_actual);
++}
++
++int km6_iso_urb_flight(int requested);
++int km6_iso_urb_flight(int requested)
++{
++	int result;
++	pthread_mutex_lock(&km6_lock);
++	if (requested == 0 || requested == 1 || requested == 2 || requested == 4 || requested == 8) {
++		km6_report();
++		km6_report_flight();
++		if (!km6_stats.active && !km6_flight.active && (unsigned int)requested != km6_flight_limit) {
++			km6_flight_limit = (unsigned int)requested;
++			memset(&km6_stats, 0, sizeof(km6_stats));
++			memset(&km6_flight, 0, sizeof(km6_flight));
++			KM6_ISO_LOG("flight_selected=%u cap=%d", km6_flight_limit, km6_limit);
++		}
++	}
++	result = (int)km6_flight_limit;
++	pthread_mutex_unlock(&km6_lock);
++	return result;
++}
++
 +int km6_iso_urb_limit(int requested);
 +int km6_iso_urb_limit(int requested)
 +{
@@ -54,9 +109,11 @@
 +	if (requested == 128 || requested == 64 || requested == 32 || requested == 16) {
 +		km6_report();
 +		/* Leave the selection unchanged while a target transfer is outstanding. */
-+		if (!km6_stats.active && requested != km6_limit) {
++		if (!km6_stats.active && !km6_flight.active && requested != km6_limit) {
++			km6_report_flight();
 +			km6_limit = requested;
 +			memset(&km6_stats, 0, sizeof(km6_stats));
++			memset(&km6_flight, 0, sizeof(km6_flight));
 +			km6_report();
 +		}
 +	}
@@ -65,15 +122,63 @@
 +	return limit;
 +}
 +
-+static void km6_note_urb(const struct usbfs_urb *urb, int index, int error)
++/* Serialize admission and accounting with the event thread. A rejected admission
++ * has no kernel ioctl and stays distinct from ENOMEM. No queue or blocking wait. */
++static int km6_submit_urb(struct linux_transfer_priv *tpriv, int fd, struct usbfs_urb *urb,
++	int index, int *submit_error)
 +{
 +	const unsigned int bytes = (unsigned int)urb->buffer_length;
 +	const unsigned int packets = (unsigned int)urb->number_of_packets;
++	unsigned int depth, bucket;
++	int result, error;
++
 +	pthread_mutex_lock(&km6_lock);
++	depth = km6_flight.active;
++	if (km6_flight_limit && depth >= km6_flight_limit) {
++		km6_flight.blocks++;
++		if (index)
++			km6_flight.quota_partial++;
++		pthread_mutex_unlock(&km6_lock);
++		*submit_error = EBUSY;
++		return 0;
++	}
++	result = ioctl(fd, IOCTL_USBFS_SUBMITURB, urb);
++	error = result == 0 ? 0 : errno;
++	*submit_error = error;
++	bucket = MIN(depth, KM6_DEPTH_BUCKETS - 1);
++	if (error == ENOMEM) {
++		km6_flight.depth[bucket].enomem++;
++		if (!depth && km6_flight.recovering) {
++			km6_flight.drained_try++;
++			km6_flight.drained_enomem++;
++		}
++		km6_flight.recovering = 1;
++	} else if (error) {
++		km6_flight.depth[bucket].other++;
++		if (!depth && km6_flight.recovering)
++			km6_flight.drained_try++;
++	} else {
++		km6_flight.depth[bucket].ok++;
++		km6_flight.active++;
++		tpriv->km6_unreaped++;
++		km6_flight.high = MAX(km6_flight.high, km6_flight.active);
++		if (!depth) {
++			km6_flight.zero_run++;
++			km6_flight.zero_run_max = MAX(km6_flight.zero_run, km6_flight.zero_run_max);
++			if (km6_flight.recovering) {
++				km6_flight.drained_try++;
++				km6_flight.drained_ok++;
++				km6_flight.recovering = 0;
++			}
++		}
++	}
++	if (error && !depth)
++		km6_flight.zero_run = 0;
++
 +	if (km6_stats.urb_ok + km6_stats.urb_error < 8 ||
 +	    (error && !km6_stats.urb_error) || (error == ENOMEM && !km6_stats.enomem))
-+		KM6_ISO_LOG("cap=%d urb_index=%d bytes=%u packets=%u errno=%d",
-+			km6_limit, index, bytes, packets, error);
++		KM6_ISO_LOG("flight=%u cap=%d depth=%u urb_index=%d bytes=%u packets=%u errno=%d",
++			km6_flight_limit, km6_limit, depth, index, bytes, packets, error);
 +	km6_stats.max_bytes = MAX(km6_stats.max_bytes, bytes);
 +	km6_stats.max_packets = MAX(km6_stats.max_packets, packets);
 +	if (error) {
@@ -86,6 +191,45 @@
 +		km6_stats.urb_ok++;
 +	}
 +	pthread_mutex_unlock(&km6_lock);
++	return 1;
++}
++
++static void km6_reap(struct linux_transfer_priv *tpriv, const struct usbfs_urb *urb)
++{
++	unsigned int i, good = 0, payload = 0;
++	uint64_t bytes = 0;
++	if (!tpriv->km6_packet_limit)
++		return;
++	for (i = 0; i < (unsigned int)urb->number_of_packets; i++) {
++		if (!urb->iso_frame_desc[i].status) {
++			good++;
++			if (urb->iso_frame_desc[i].actual_length) {
++				payload++;
++				bytes += urb->iso_frame_desc[i].actual_length;
++			}
++		}
++	}
++	pthread_mutex_lock(&km6_lock);
++	km6_flight.active--;
++	tpriv->km6_unreaped--;
++	km6_flight.reaped++;
++	if (!urb->status) {
++		km6_flight.urb_ok_status++;
++		if (good == (unsigned int)urb->number_of_packets)
++			km6_flight.urb_full++;
++	} else if (urb->status == -ENOENT || urb->status == -ECONNRESET)
++		km6_flight.urb_cancel++;
++	else
++		km6_flight.urb_other++;
++	if (payload)
++		km6_flight.payload_urbs++;
++	km6_flight.packets += (unsigned int)urb->number_of_packets;
++	km6_flight.packets_ok += good;
++	km6_flight.packets_payload += payload;
++	if (urb->actual_length > 0)
++		km6_flight.urb_actual += (unsigned int)urb->actual_length;
++	km6_flight.packet_actual += bytes;
++	pthread_mutex_unlock(&km6_lock);
 +}
 +
 +static void km6_finish(struct linux_transfer_priv *tpriv, enum libusb_transfer_status status)
@@ -94,6 +238,10 @@
 +		return;
 +
 +	pthread_mutex_lock(&km6_lock);
++	/* libusb may clear pending handles on device loss without a normal reap. */
++	km6_flight.abandoned += tpriv->km6_unreaped;
++	km6_flight.active -= tpriv->km6_unreaped;
++	tpriv->km6_unreaped = 0;
 +	if (status == LIBUSB_TRANSFER_COMPLETED)
 +		km6_stats.completed++;
 +	else if (status == LIBUSB_TRANSFER_CANCELLED)
@@ -110,7 +258,7 @@
  static int submit_iso_transfer(struct usbi_transfer *itransfer)
  {
  	struct libusb_transfer *transfer =
-@@ -2147,6 +2236,8 @@
+@@ -2147,6 +2384,8 @@
  		usbi_get_device_handle_priv(transfer->dev_handle);
  	struct usbfs_urb **urbs;
  	int num_packets = transfer->num_iso_packets;
@@ -119,7 +267,7 @@
  	int num_packets_remaining;
  	int i, j;
  	int num_urbs;
-@@ -2179,7 +2270,7 @@
+@@ -2179,7 +2418,7 @@
  		return LIBUSB_ERROR_INVALID_PARAM;
  
  	/* usbfs limits the number of iso packets per URB */
@@ -128,7 +276,7 @@
  
  	usbi_dbg(TRANSFER_CTX(transfer), "need %d urbs for new transfer with length %d", num_urbs, transfer->length);
  
-@@ -2192,11 +2283,13 @@
+@@ -2192,11 +2431,13 @@
  	tpriv->num_retired = 0;
  	tpriv->reap_action = NORMAL;
  	tpriv->iso_packet_offset = 0;
@@ -143,19 +291,33 @@
  		struct usbfs_urb *urb;
  		size_t alloc_size;
  		int k;
-@@ -2232,6 +2325,11 @@
+@@ -2231,12 +2472,20 @@
+ 
  	/* submit URBs */
  	for (i = 0; i < num_urbs; i++) {
- 		int r = ioctl(hpriv->fd, IOCTL_USBFS_SUBMITURB, urbs[i]);
+-		int r = ioctl(hpriv->fd, IOCTL_USBFS_SUBMITURB, urbs[i]);
+-
+-		if (r == 0)
++		int r, admitted = 1;
 +		if (tpriv->km6_packet_limit) {
-+			const int submit_errno = errno;
-+			km6_note_urb(urbs[i], i, r == 0 ? 0 : submit_errno);
++			int submit_errno;
++			admitted = km6_submit_urb(tpriv, hpriv->fd, urbs[i], i, &submit_errno);
++			if (admitted && !submit_errno)
++				continue;
 +			errno = submit_errno;
-+		}
- 
- 		if (r == 0)
++		} else if (ioctl(hpriv->fd, IOCTL_USBFS_SUBMITURB, urbs[i]) == 0) {
  			continue;
-@@ -2275,6 +2373,12 @@
+-
+-		if (errno == ENODEV) {
++		}
++
++		if (!admitted) {
++			r = LIBUSB_ERROR_BUSY;
++		} else if (errno == ENODEV) {
+ 			r = LIBUSB_ERROR_NO_DEVICE;
+ 		} else if (errno == EINVAL) {
+ 			usbi_warn(TRANSFER_CTX(transfer), "submiturb failed, transfer too large");
+@@ -2275,6 +2524,12 @@
  		/* The URBs we haven't submitted yet we count as already
  		 * retired. */
  		tpriv->num_retired = num_urbs - i;
@@ -168,7 +330,7 @@
  		discard_urbs(itransfer, 0, i);
  
  		usbi_dbg(TRANSFER_CTX(transfer), "reporting successful submission but waiting for %d "
-@@ -2283,6 +2387,38 @@
+@@ -2283,6 +2538,38 @@
  	}
  
  	return 0;
@@ -207,7 +369,7 @@
  }
  
  static int submit_control_transfer(struct usbi_transfer *itransfer)
-@@ -2338,7 +2474,7 @@
+@@ -2338,7 +2625,7 @@
  	case LIBUSB_TRANSFER_TYPE_INTERRUPT:
  		return submit_bulk_transfer(itransfer);
  	case LIBUSB_TRANSFER_TYPE_ISOCHRONOUS:
@@ -216,7 +378,7 @@
  	default:
  		usbi_err(TRANSFER_CTX(transfer), "unknown transfer type %u", transfer->type);
  		return LIBUSB_ERROR_INVALID_PARAM;
-@@ -2393,6 +2529,7 @@
+@@ -2393,6 +2680,7 @@
  			free_iso_urbs(tpriv);
  			tpriv->iso_urbs = NULL;
  		}
@@ -224,7 +386,12 @@
  		break;
  	default:
  		usbi_err(TRANSFER_CTX(transfer), "unknown transfer type %u", transfer->type);
-@@ -2567,8 +2704,9 @@
+@@ -2563,12 +2851,14 @@
+ 	usbi_dbg(TRANSFER_CTX(transfer), "handling completion status %d of iso urb %d/%d", urb->status,
+ 		 urb_idx, num_urbs);
+ 
++	km6_reap(tpriv, urb);
+ 	/* copy isochronous results back in */
  
  	for (i = 0; i < urb->number_of_packets; i++) {
  		struct usbfs_iso_packet_desc *urb_desc = &urb->iso_frame_desc[i];
@@ -236,7 +403,7 @@
  
  		lib_desc->status = LIBUSB_TRANSFER_COMPLETED;
  		switch (urb_desc->status) {
-@@ -2615,6 +2753,8 @@
+@@ -2615,6 +2905,8 @@
  
  		if (tpriv->num_retired == num_urbs) {
  			usbi_dbg(TRANSFER_CTX(transfer), "CANCEL: last URB handled, reporting");
@@ -245,7 +412,7 @@
  			free_iso_urbs(tpriv);
  			if (tpriv->reap_action == CANCELLED) {
  				usbi_mutex_unlock(&itransfer->lock);
-@@ -2643,9 +2783,16 @@
+@@ -2643,9 +2935,16 @@
  		break;
  	}
  

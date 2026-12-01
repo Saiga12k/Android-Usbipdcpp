@@ -648,8 +648,23 @@ private fun MainTopBar(
         actions = {
             if (BuildConfig.KM6_ISO_URB_DIAGNOSTICS) {
                 var limit by remember { mutableIntStateOf(0) }
+                var flight by remember { mutableIntStateOf(-1) }
                 val scope = rememberCoroutineScope()
-                LaunchedEffect(Unit) { limit = UsbIpNative.isoUrbLimit() }
+                LaunchedEffect(Unit) {
+                    limit = UsbIpNative.isoUrbLimit()
+                    flight = UsbIpNative.isoUrbFlight()
+                }
+                TextButton(
+                    enabled = flight >= 0,
+                    onClick = {
+                        val requested = when (flight) {
+                            0 -> 1
+                            8 -> 0
+                            else -> flight * 2
+                        }
+                        scope.launch { flight = UsbIpNative.isoUrbFlight(requested) }
+                    }
+                ) { Text("In flight: " + if (flight == 0) "Off" else "$flight") }
                 TextButton(
                     enabled = limit != 0,
                     onClick = {

@@ -99,6 +99,11 @@ object UsbIpNative {
     private external fun stopServerImpl()
     private external fun releaseImpl()
     private external fun isoUrbLimitImpl(requested: Int): Int
+    private external fun isoUrbFlightImpl(requested: Int): Int
+
+    suspend fun isoUrbFlight(requested: Int = -1): Int = withContext(jniContext) {
+        if (BuildConfig.KM6_ISO_URB_DIAGNOSTICS && libraryLoaded) isoUrbFlightImpl(requested) else -1
+    }
 
     suspend fun isoUrbLimit(requested: Int = 0): Int = withContext(jniContext) {
         if (BuildConfig.KM6_ISO_URB_DIAGNOSTICS && libraryLoaded) isoUrbLimitImpl(requested) else 0
