@@ -1,5 +1,22 @@
 --- a/libusb/os/linux_usbfs.c
 +++ b/libusb/os/linux_usbfs.c
+@@ -1,11 +1,11 @@
+ /* -*- Mode: C; c-basic-offset:8 ; indent-tabs-mode:t -*- */
+ /*
+  * Linux usbfs backend for libusb
+- * Copyright © 2007-2009 Daniel Drake <dsd@gentoo.org>
+- * Copyright © 2001 Johannes Erdfelt <johannes@erdfelt.com>
+- * Copyright © 2013 Nathan Hjelm <hjelmn@mac.com>
+- * Copyright © 2012-2013 Hans de Goede <hdegoede@redhat.com>
+- * Copyright © 2020 Chris Dickens <christopher.a.dickens@gmail.com>
++ * Copyright ﾂｩ 2007-2009 Daniel Drake <dsd@gentoo.org>
++ * Copyright ﾂｩ 2001 Johannes Erdfelt <johannes@erdfelt.com>
++ * Copyright ﾂｩ 2013 Nathan Hjelm <hjelmn@mac.com>
++ * Copyright ﾂｩ 2012-2013 Hans de Goede <hdegoede@redhat.com>
++ * Copyright ﾂｩ 2020 Chris Dickens <christopher.a.dickens@gmail.com>
+  *
+  * This library is free software; you can redistribute it and/or
+  * modify it under the terms of the GNU Lesser General Public
 @@ -33,6 +33,14 @@
  #include <stdio.h>
  #include <string.h>
@@ -24,7 +41,7 @@
  };
  
  static int dev_has_config0(struct libusb_device *dev)
-@@ -2138,6 +2148,233 @@
+@@ -2138,6 +2148,239 @@
  	return 0;
  }
  
@@ -213,6 +230,12 @@
 +	km6_flight.active--;
 +	tpriv->km6_unreaped--;
 +	km6_flight.reaped++;
++	if (km6_flight.reaped <= 6 ||
++	    ((urb->status == -ENOENT || urb->status == -ECONNRESET) && !km6_flight.urb_cancel) ||
++	    (urb->status && urb->status != -ENOENT && urb->status != -ECONNRESET && !km6_flight.urb_other))
++		KM6_ISO_LOG("flight=%u reap_sample=%u status=%d actual=%d packets=%d ok=%u payload_packets=%u packet_actual=%llu",
++			km6_flight_limit, km6_flight.reaped, urb->status, urb->actual_length,
++			urb->number_of_packets, good, payload, (unsigned long long)bytes);
 +	if (!urb->status) {
 +		km6_flight.urb_ok_status++;
 +		if (good == (unsigned int)urb->number_of_packets)
@@ -258,7 +281,7 @@
  static int submit_iso_transfer(struct usbi_transfer *itransfer)
  {
  	struct libusb_transfer *transfer =
-@@ -2147,6 +2384,8 @@
+@@ -2147,6 +2390,8 @@
  		usbi_get_device_handle_priv(transfer->dev_handle);
  	struct usbfs_urb **urbs;
  	int num_packets = transfer->num_iso_packets;
@@ -267,7 +290,7 @@
  	int num_packets_remaining;
  	int i, j;
  	int num_urbs;
-@@ -2179,7 +2418,7 @@
+@@ -2179,7 +2424,7 @@
  		return LIBUSB_ERROR_INVALID_PARAM;
  
  	/* usbfs limits the number of iso packets per URB */
@@ -276,7 +299,7 @@
  
  	usbi_dbg(TRANSFER_CTX(transfer), "need %d urbs for new transfer with length %d", num_urbs, transfer->length);
  
-@@ -2192,11 +2431,13 @@
+@@ -2192,11 +2437,13 @@
  	tpriv->num_retired = 0;
  	tpriv->reap_action = NORMAL;
  	tpriv->iso_packet_offset = 0;
@@ -291,7 +314,7 @@
  		struct usbfs_urb *urb;
  		size_t alloc_size;
  		int k;
-@@ -2231,12 +2472,20 @@
+@@ -2231,12 +2478,20 @@
  
  	/* submit URBs */
  	for (i = 0; i < num_urbs; i++) {
@@ -317,7 +340,7 @@
  			r = LIBUSB_ERROR_NO_DEVICE;
  		} else if (errno == EINVAL) {
  			usbi_warn(TRANSFER_CTX(transfer), "submiturb failed, transfer too large");
-@@ -2275,6 +2524,12 @@
+@@ -2275,6 +2530,12 @@
  		/* The URBs we haven't submitted yet we count as already
  		 * retired. */
  		tpriv->num_retired = num_urbs - i;
@@ -330,7 +353,7 @@
  		discard_urbs(itransfer, 0, i);
  
  		usbi_dbg(TRANSFER_CTX(transfer), "reporting successful submission but waiting for %d "
-@@ -2283,6 +2538,38 @@
+@@ -2283,6 +2544,38 @@
  	}
  
  	return 0;
@@ -369,7 +392,7 @@
  }
  
  static int submit_control_transfer(struct usbi_transfer *itransfer)
-@@ -2338,7 +2625,7 @@
+@@ -2338,7 +2631,7 @@
  	case LIBUSB_TRANSFER_TYPE_INTERRUPT:
  		return submit_bulk_transfer(itransfer);
  	case LIBUSB_TRANSFER_TYPE_ISOCHRONOUS:
@@ -378,7 +401,7 @@
  	default:
  		usbi_err(TRANSFER_CTX(transfer), "unknown transfer type %u", transfer->type);
  		return LIBUSB_ERROR_INVALID_PARAM;
-@@ -2393,6 +2680,7 @@
+@@ -2393,6 +2686,7 @@
  			free_iso_urbs(tpriv);
  			tpriv->iso_urbs = NULL;
  		}
@@ -386,7 +409,7 @@
  		break;
  	default:
  		usbi_err(TRANSFER_CTX(transfer), "unknown transfer type %u", transfer->type);
-@@ -2563,12 +2851,14 @@
+@@ -2563,12 +2857,14 @@
  	usbi_dbg(TRANSFER_CTX(transfer), "handling completion status %d of iso urb %d/%d", urb->status,
  		 urb_idx, num_urbs);
  
@@ -403,7 +426,7 @@
  
  		lib_desc->status = LIBUSB_TRANSFER_COMPLETED;
  		switch (urb_desc->status) {
-@@ -2615,6 +2905,8 @@
+@@ -2615,6 +2911,8 @@
  
  		if (tpriv->num_retired == num_urbs) {
  			usbi_dbg(TRANSFER_CTX(transfer), "CANCEL: last URB handled, reporting");
@@ -412,7 +435,7 @@
  			free_iso_urbs(tpriv);
  			if (tpriv->reap_action == CANCELLED) {
  				usbi_mutex_unlock(&itransfer->lock);
-@@ -2643,9 +2935,16 @@
+@@ -2643,9 +2941,16 @@
  		break;
  	}
  
