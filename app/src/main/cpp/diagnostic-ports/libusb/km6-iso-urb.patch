@@ -1,22 +1,5 @@
 --- a/libusb/os/linux_usbfs.c
 +++ b/libusb/os/linux_usbfs.c
-@@ -1,11 +1,11 @@
- /* -*- Mode: C; c-basic-offset:8 ; indent-tabs-mode:t -*- */
- /*
-  * Linux usbfs backend for libusb
-- * Copyright © 2007-2009 Daniel Drake <dsd@gentoo.org>
-- * Copyright © 2001 Johannes Erdfelt <johannes@erdfelt.com>
-- * Copyright © 2013 Nathan Hjelm <hjelmn@mac.com>
-- * Copyright © 2012-2013 Hans de Goede <hdegoede@redhat.com>
-- * Copyright © 2020 Chris Dickens <christopher.a.dickens@gmail.com>
-+ * Copyright ﾂｩ 2007-2009 Daniel Drake <dsd@gentoo.org>
-+ * Copyright ﾂｩ 2001 Johannes Erdfelt <johannes@erdfelt.com>
-+ * Copyright ﾂｩ 2013 Nathan Hjelm <hjelmn@mac.com>
-+ * Copyright ﾂｩ 2012-2013 Hans de Goede <hdegoede@redhat.com>
-+ * Copyright ﾂｩ 2020 Chris Dickens <christopher.a.dickens@gmail.com>
-  *
-  * This library is free software; you can redistribute it and/or
-  * modify it under the terms of the GNU Lesser General Public
 @@ -33,6 +33,14 @@
  #include <stdio.h>
  #include <string.h>
